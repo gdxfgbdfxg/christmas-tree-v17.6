@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>手势控制 - 华丽3D粒子圣诞树</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #020205; /* 更深的宇宙黑 */
+            font-family: 'Arial', sans-serif;
+        }
+        #title {
+            position: absolute;
+            top: 8%;
+            width: 100%;
+            text-align: center;
+            color: #fff;
+            font-size: 3.5rem;
+            font-weight: bold;
+            text-shadow: 0 0 10px #00ffcc, 0 0 30px #00ffcc, 0 0 50px #00ffcc;
+            pointer-events: none;
+            z-index: 10;
+            opacity: 0;
+            transition: opacity 1.5s ease-in-out;
+            letter-spacing: 4px;
+        }
+        #status {
+            position: absolute;
+            bottom: 30px;
+            left: 30px;
+            color: rgba(255, 255, 255, 0.8);
+            font-size: 16px;
+            z-index: 10;
+            background: rgba(0,0,0,0.6);
+            padding: 10px 20px;
+            border-radius: 30px;
+            border: 1px solid rgba(255,255,255,0.2);
+            backdrop-filter: blur(5px);
+        }
+        #video { display: none; }
+        #loading {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ffcc;
+            font-size: 1.2rem;
+            z-index: 20;
+            letter-spacing: 2px;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <div id="loading">正在连接宇宙...请允许摄像头权限</div>
+    <div id="title">MERRY CHRISTMAS</div>
+    <div id="status">状态: 等待手势</div>
+    <video id="video" playsinline></video>
+
+    <script>
+        // --- 1. 基础场景设置 ---
+        const scene = new THREE.Scene();
+        // 使用指数雾，让远处的粒子逐渐消失在黑暗中
+        scene.fog = new THREE.FogExp2(0x020205, 0.012);
+        
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 22);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // --- 2. 生成高亮发光贴图 ---
+        function createGlowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            // 核心纯白，边缘逐渐变透明，产生光晕
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.2, 'rgba(255,255,255,0.9)');
+            gradient.addColorStop(0.5, 'rgba(255,255,255,0.4)');
+            gradient.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 64, 64);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        // --- 3. 构建惊艳的粒子数据 ---
+        const particleCount = 18000; // 增加粒子数量提升精细度
+        const geometry = new THREE.BufferGeometry();
+        
+        const treePositions = new Float32Array(particleCount * 3);
+        const scatterPositions = new Float32Array(particleCount * 3);
+        const colors = new Float32Array(particleCount * 3);
+        const colorObj = new THREE.Color();
+
+        // 比例分配
+        const numLeaves = 14000; // 螺旋树叶
+        const numTrunk = 1000;   // 树干
+        const numStar = 800;     // 树顶星星
+        const numLights = 2200;  // 彩球与灯带
+
+        for (let i = 0; i < particleCount; i++) {
+            // 1. 散开状态（绚丽星系）
+            const armCount = 3; // 3条旋臂
+            const armIndex = i % armCount;
+            const angleOffset = (armIndex / armCount) * Math.PI * 2;
+            
+            const distance = 5 + Math.pow(Math.random(), 1.5) * 25; // 中心稀疏，外围密集
+            const spinAngle = distance * 0.3;
+            const randomAngle = Math.random() * Math.PI * 2;
+
+            // 生成带有旋臂效果的星系形态
+            scatterPositions[i * 3] = Math.cos(angleOffset + spinAngle + randomAngle * 0.2) * distance + (Math.random() - 0.5) * 3;
+            scatterPositions[i * 3 + 1] = (Math.random() - 0.5) * 3 + Math.sin(distance * 0.5) * 2;
+            scatterPositions[i * 3 + 2] = Math.sin(angleOffset + spinAngle + randomAngle * 0.2) * distance + (Math.random() - 0.5) * 3;
+
+            // 2. 聚拢状态（华丽圣诞树）
+            let px, py, pz;
+            const treeHeight = 14;
+            const maxRadius = 5.5;
+
+            if (i < numLeaves) {
+                // --- 螺旋树叶 ---
+                // 利用螺旋线公式：半径随高度变小，角度随高度递增
+                const t = Math.random(); // 0 到 1 的高度比例
+                py = -6 + t * treeHeight;
+                
+                // 半径：底部宽，顶部窄（指数衰减产生圆润的树身）
+                const baseRadius = maxRadius * Math.pow(1 - t, 1.2);
+                
+                // 螺旋角度：转很多圈
+                const spiralTurns = 15;
+                const angle = t * Math.PI * 2 * spiralTurns + Math.random() * 1.5;
+                
+                // 让粒子有点厚度（不仅是表面），形成毛茸茸的质感
+                const rOffset = baseRadius * (0.6 + Math.random() * 0.4); 
+                
+                px = Math.cos(angle) * rOffset;
+                pz = Math.sin(angle) * rOffset;
+
+                // 树叶颜色：底部深绿，顶部亮绿/青色
+                colorObj.setHSL(0.3 + t * 0.1, 0.8, 0.2 + t * 0.3); 
+            } 
+            else if (i < numLeaves + numTrunk) {
+                // --- 树干 ---
+                const t = Math.random();
+                py = -6.5 + t * 1.5;
+                const r = 0.8 * Math.sqrt(Math.random());
+                const angle = Math.random() * Math.PI * 2;
+                px = Math.cos(angle) * r;
+                pz = Math.sin(angle) * r;
+                colorObj.setHex(0x5c3a21); // 深木色
+            } 
+            else if (i < numLeaves + numTrunk + numStar) {
+                // --- 树顶星星 (五角星形态) ---
+                const t = Math.random();
+                py = 8.5 + Math.random() * 1.5;
+                
+                // 近似五角星的数学分布
+                const angle = Math.random() * Math.PI * 2;
+                const r = 0.5 + 0.5 * Math.abs(Math.cos(angle * 2.5)) * (1 - Math.abs(py - 9)/2);
+                px = Math.cos(angle) * r;
+                pz = Math.sin(angle) * r;
+                
+                colorObj.setHex(0xffdd00); // 亮金色
+            } 
+            else {
+                // --- 装饰彩球与发光灯带 ---
+                // 让彩球沿着树叶的外边缘分布
+                const t = Math.random();
+                py = -5.5 + t * (treeHeight - 1);
+                const baseRadius = maxRadius * Math.pow(1 - t, 1.2);
+                const spiralTurns = 15;
+                
+                if (Math.random() < 0.5) {
+                    // 螺旋灯带
+                    const angle = t * Math.PI * 2 * spiralTurns;
+                    px = Math.cos(angle) * baseRadius * 1.02;
+                    pz = Math.sin(angle) * baseRadius * 1.02;
+                    colorObj.setHex(0xffaa00); // 金色灯带
+                } else {
+                    // 随机大彩球
+                    const angle = Math.random() * Math.PI * 2;
+                    px = Math.cos(angle) * baseRadius * 1.05;
+                    pz = Math.sin(angle) * baseRadius * 1.05;
+                    
+                    const randColor = Math.random();
+                    if(randColor < 0.4) colorObj.setHex(0xff2222); // 红
+                    else if(randColor < 0.7) colorObj.setHex(0x00ccff); // 蓝
+                    else if(randColor < 0.9) colorObj.setHex(0xff00ff); // 粉紫
+                    else colorObj.setHex(0xffffff); // 白
+                }
+            }
+
+            treePositions[i * 3] = px;
+            treePositions[i * 3 + 1] = py;
+            treePositions[i * 3 + 2] = pz;
+
+            colors[i * 3] = colorObj.r;
+            colors[i * 3 + 1] = colorObj.g;
+            colors[i * 3 + 2] = colorObj.b;
+        }
+
+        const currentPositions = new Float32Array(scatterPositions);
+        geometry.setAttribute('position', new THREE.BufferAttribute(currentPositions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        // 粒子材质
+        const material = new THREE.PointsMaterial({
+            size: 0.18,
+            vertexColors: true,
+            map: createGlowTexture(),
+            transparent: true,
+            opacity: 0.95,
+            blending: THREE.AdditiveBlending, // 叠加发光模式
+            depthWrite: false, // 关闭深度写入，让光晕完美融合
+            sizeAttenuation: true
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 4. 添加背景星空 ---
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 2000;
+        const starPos = new Float32Array(starCount * 3);
+        for(let i=0; i<starCount*3; i+=3) {
+            starPos[i] = (Math.random() - 0.5) * 200;
+            starPos[i+1] = (Math.random() - 0.5) * 200;
+            starPos[i+2] = (Math.random() - 0.5) * 200 - 50; // 放在较远的地方
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({
+            color: 0xffffff,
+            size: 0.3,
+            transparent: true,
+            opacity: 0.6,
+            blending: THREE.AdditiveBlending
+        });
+        const stars = new THREE.Points(starGeo, starMat);
+        scene.add(stars);
+
+        // --- 5. MediaPipe 手势识别 ---
+        const videoElement = document.getElementById('video');
+        const statusElement = document.getElementById('status');
+        const titleElement = document.getElementById('title');
+        
+        let isFist = false;      
+        let lastState = false;   
+        let gestureDetected = false;
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults((results) => {
+            document.getElementById('loading').style.display = 'none';
+            
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                gestureDetected = true;
+                const landmarks = results.multiHandLandmarks[0];
+                
+                const wrist = landmarks[0];
+                const tips = [landmarks[8], landmarks[12], landmarks[16], landmarks[20]]; 
+                
+                let totalDistance = 0;
+                tips.forEach(tip => {
+                    const dx = tip.x - wrist.x;
+                    const dy = tip.y - wrist.y;
+                    totalDistance += Math.sqrt(dx * dx + dy * dy);
+                });
+
+                if (totalDistance < 0.45) { 
+                    isFist = true;
+                    statusElement.innerHTML = "状态: 握拳聚拢 🎄";
+                    statusElement.style.color = "#00ffcc";
+                } else {
+                    isFist = false;
+                    statusElement.innerHTML = "状态: 张开星系 🌌";
+                    statusElement.style.color = "#ffcc00";
+                }
+
+                if (isFist && !lastState) {
+                    titleElement.style.opacity = 1;
+                } else if (!isFist && lastState) {
+                    titleElement.style.opacity = 0;
+                }
+                lastState = isFist;
+
+            } else {
+                if (gestureDetected) {
+                    statusElement.innerHTML = "状态: 未检测到手 ✋";
+                    statusElement.style.color = "#ffffff";
+                    titleElement.style.opacity = 0;
+                }
+                gestureDetected = false;
+            }
+        });
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => await hands.send({ image: videoElement }),
+            width: 640,
+            height: 480
+        });
+        cameraUtils.start();
+
+        // --- 6. 动画循环 ---
+        let clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const elapsedTime = clock.getElapsedTime();
+
+            // 🌟 3D 旋转逻辑
+            // 整体粒子群缓慢自转
+            particles.rotation.y += 0.004; 
+            // 让背景星空反向缓慢转动，产生强烈的空间纵深感
+            stars.rotation.y -= 0.0005;
+            stars.rotation.x = Math.sin(elapsedTime * 0.1) * 0.1;
+
+            const positionsArray = geometry.attributes.position.array;
+            const targetPositions = isFist ? treePositions : scatterPositions;
+            
+            // 平滑过渡速度
+            const lerpFactor = 0.06;
+            
+            for (let i = 0; i < particleCount * 3; i++) {
+                positionsArray[i] += (targetPositions[i] - positionsArray[i]) * lerpFactor;
+            }
+            
+            // 握拳成树时的动态效果
+            if (isFist) {
+                // 呼吸感缩放
+                const scale = 1 + Math.sin(elapsedTime * 3) * 0.03;
+                particles.scale.set(scale, scale, scale);
+                // 让相机视角随树微调
+                camera.position.y = THREE.MathUtils.lerp(camera.position.y, 1, 0.02);
+            } else {
+                // 散开成星系时，恢复正常并轻微翻转
+                particles.scale.set(1, 1, 1);
+                camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0, 0.02);
+            }
+
+            geometry.attributes.position.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
